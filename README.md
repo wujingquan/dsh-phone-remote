@@ -103,6 +103,12 @@ Content-Type: application/json
 - 撤销设备会同时断开 phone shell 与推送监听；设备离线时 push 直接丢弃（无离线队列）。
 - 推送走同一个 Host 的 `/v1/ws` 连接（新的 `push` 控制消息），不需要额外 HTTP 入口。
 
+
+**会话深链**：客户端插件（`src/client/index.tsx`）监听页面 hash
+`#dsh-session=<sessionId>&n=<nonce>`（及插件 apply 时读一次），调用
+`ctx.uiWorkspace.openSession(sessionId)` 并 `history.replaceState` 清掉 hash。
+Android 的 `ShellActivity` 在通知点击 / 新建加载时设置这个 hash。
+
 ## 官方 DSH Web 的一键登录：`GET /v1/device/web-login`
 
 App 内打开的是 **官方 DSH Web**（`:8090` 的 `dsh-web-frontend`），不是手机壳。它需要

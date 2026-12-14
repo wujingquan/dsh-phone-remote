@@ -53,12 +53,57 @@ interface SlotRegisterOptions {
  */
 type SlotComponent = (props: never) => ReactNode
 
+/** The client service that selects a session in the official web UI. */
+interface UiWorkspaceLike {
+  openSession(sessionId: string): void
+}
+
+/** Scope handed to the uiWorkspace injection callback. */
+interface UiWorkspaceScope {
+  uiWorkspace?: UiWorkspaceLike
+  effect?: (callback: () => () => void) => void
+}
+
 /** Structural slice of the client root context this plugin touches. */
 interface ConsoleContext {
   slots: {
     inject(key: string, callback: () => () => void): () => void
     register(options: SlotRegisterOptions, component: SlotComponent): () => void
   }
+  inject?: (deps: readonly string[], callback: (scope: UiWorkspaceScope) => void) => void
+}
+
+/**
+ * Open the session named by the page hash (`#dsh-session=<id>&n=<nonce>`).
+ *
+ * The native Android shell sets that hash (on load, or via evaluateJavascript
+ * for a later notification) because the official web client has no URL route
+ * for sessions. `uiWorkspace.openSession` is the same call a sidebar click
+ * makes. The hash is cleared afterwards so a reload does not jump again.
+ */
+function installSessionDeepLink(ctx: ConsoleContext): void {
+  ctx.inject?.(['uiWorkspace'], (scope) => {
+    const openFromHash = (): void => {
+      const raw = window.location.hash.replace(/^#/, '')
+      if (raw === '') return
+      const sessionId = new URLSearchParams(raw).get('dsh-session')
+      if (sessionId === null || sessionId.trim() === '') return
+      try {
+        scope.uiWorkspace?.openSession(sessionId)
+      } catch {
+        // Keep the hash so a later attempt can retry.
+        return
+      }
+      window.history.replaceState(
+        window.history.state,
+        '',
+        window.location.pathname + window.location.search,
+      )
+    }
+    window.addEventListener('hashchange', openFromHash)
+    scope.effect?.(() => () => window.removeEventListener('hashchange', openFromHash))
+    openFromHash()
+  })
 }
 
 /** Props the settings section owner passes down. */
@@ -85,6 +130,7 @@ interface PluginDetailSectionProps {
  * @param ctx - client root context.
  */
 export function apply(ctx: ConsoleContext): void {
+  installSessionDeepLink(ctx)
   ctx.slots.inject('settings.section', () =>
     registerTolerant(ctx, { name: 'settings.section', id: 'web-remote', order: 50, label: '手机远程' }, SettingsPage),
   )
