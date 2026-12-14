@@ -313,6 +313,26 @@ describe('console trust fence', () => {
       false,
     )
   })
+
+  it('trusts same-origin browser GETs that carry no Origin header', () => {
+    expect(
+      isTrustedConsoleRequest(
+        fakeRequest('192.168.1.9', { host: 'dsh.example:8090', 'sec-fetch-site': 'same-origin' }),
+      ),
+    ).toBe(true)
+    expect(
+      isTrustedConsoleRequest(fakeRequest('192.168.1.9', { host: 'dsh.example:8090', referer: 'http://dsh.example:8090/' })),
+    ).toBe(true)
+
+    expect(
+      isTrustedConsoleRequest(
+        fakeRequest('192.168.1.9', { host: 'dsh.example:8090', 'sec-fetch-site': 'cross-site' }),
+      ),
+    ).toBe(false)
+    expect(
+      isTrustedConsoleRequest(fakeRequest('192.168.1.9', { host: 'dsh.example:8090', referer: 'http://evil.example/' })),
+    ).toBe(false)
+  })
 })
 
 describe('console push route', () => {

@@ -249,12 +249,26 @@ export function isTrustedConsoleRequest(req: IncomingMessage): boolean {
   if (address === '127.0.0.1' || address === '::1' || address === '::ffff:127.0.0.1') return true
   const origin = req.headers.origin
   const host = req.headers.host
-  if (typeof origin !== 'string' || origin === '' || host === undefined || host === '') return false
-  try {
-    return new URL(origin).host === host
-  } catch {
-    return false
+  if (typeof origin === 'string' && origin !== '' && host !== undefined && host !== '') {
+    try {
+      if (new URL(origin).host === host) return true
+    } catch {
+      // fall through to the other same-origin signals
+    }
   }
+  // Browsers omit Origin on same-origin GETs, so the console panel could never
+  // load when the GUI is reached by LAN IP. Sec-Fetch-Site is a forbidden
+  // header a cross-site page cannot forge; Referer covers older browsers.
+  if (req.headers['sec-fetch-site'] === 'same-origin') return true
+  const referer = req.headers.referer
+  if (typeof referer === 'string' && host !== undefined && host !== '') {
+    try {
+      if (new URL(referer).host === host) return true
+    } catch {
+      return false
+    }
+  }
+  return false
 }
 
 /** Parse and validate the relay setup body before it reaches the service. */
