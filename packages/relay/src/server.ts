@@ -541,6 +541,18 @@ export async function startRelayServer(options: RelayServerOptions = {}): Promis
       return
     }
 
+    if (request.method === 'GET' && path === '/v1/device/self') {
+      // A device token names exactly one host. This lets an already-paired
+      // client recover the hostId it belongs to (the phone shell URL wants it).
+      const token = bearerTokenOf(request)
+      if (token === undefined) throw authenticationFailed()
+      const device = await store.authenticateDeviceToken(asDeviceToken(token))
+      if (device === undefined) throw authenticationFailed()
+      await store.touchDevice(device.deviceId)
+      writeJson(response, 200, { hostId: device.hostId, deviceId: device.deviceId })
+      return
+    }
+
     if (request.method === 'POST' && path === '/v1/pair/claim') {
       requireJsonContentType(request)
       enforceRateLimit(request, 'claim')

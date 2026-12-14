@@ -961,3 +961,43 @@ describe('relay push listeners', () => {
     expect(status).toBe(401)
   })
 })
+
+describe('device self lookup', () => {
+  it('returns the host id and device id for a valid device token', async () => {
+    const started = await startTestServer()
+    const host = await registerHost(started)
+    const claimed = await pairAndClaim(started, host, 'android')
+
+    const response = await getJson<{ hostId: string; deviceId: string }>(
+      started,
+      '/v1/device/self',
+      claimed.deviceToken,
+    )
+    expect(response.status).toBe(200)
+    expect(response.body).toEqual({ hostId: host.hostId, deviceId: claimed.deviceId })
+  })
+
+  it('rejects a missing, unknown, or revoked token', async () => {
+    const started = await startTestServer()
+    const host = await registerHost(started)
+    const claimed = await pairAndClaim(started, host, 'android')
+
+    const missing = await fetch(`${started.httpUrl}/v1/device/self`)
+    expect(missing.status).toBe(401)
+
+    const bogus = await getJson<{ error: { code: string } }>(started, '/v1/device/self', 'not-a-token')
+    expect(bogus.status).toBe(401)
+    expect(bogus.body.error.code).toBe('AUTH_FAILED')
+
+    const revoked = await postJson<{ revoked: boolean }>(
+      started,
+      `/v1/hosts/${encodeURIComponent(host.hostId)}/devices/${encodeURIComponent(claimed.deviceId)}/revoke`,
+      {},
+      host.hostToken,
+    )
+    expect(revoked.status).toBe(200)
+
+    const after = await getJson(started, '/v1/device/self', claimed.deviceToken)
+    expect(after.status).toBe(401)
+  })
+})
