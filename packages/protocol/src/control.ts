@@ -40,6 +40,20 @@ export type RelayControlMessage =
   | { type: 'pair_status_query'; clientTs?: number }
   | { type: 'pair_status_ack'; pairStatus: PairStatus; clientTs?: number }
   | { type: 'data'; payload: unknown }
+  | {
+      /** A phone notification the Host wants every push listener of it to receive. */
+      type: 'push'
+      /** Host-assigned id echoed by `push_ack`. */
+      id: string
+      /** Event family: turn-end | approval | user-questions. */
+      kind: string
+      title: string
+      body: string
+      sessionId?: string
+      /** Host send time (epoch ms). */
+      ts: number
+    }
+  | { type: 'push_ack'; id: string; delivered: number }
   | { type: 'error'; code: RelayErrorCode; message?: string }
   | { type: 'ping'; ts: number }
   | { type: 'pong'; ts: number }
@@ -103,6 +117,27 @@ export function parseRelayControlMessage(value: unknown): RelayControlMessage {
       }
       const message = optionalString(record.message, 'message')
       return { type, code, ...(message === undefined ? {} : { message }) }
+    }
+    case 'push': {
+      const id = requireString(record.id, 'id')
+      const kind = requireString(record.kind, 'kind')
+      const title = requireString(record.title, 'title', true)
+      const body = requireString(record.body, 'body', true)
+      const sessionId = optionalString(record.sessionId, 'sessionId')
+      return {
+        type,
+        id,
+        kind,
+        title,
+        body,
+        ...(sessionId === undefined ? {} : { sessionId }),
+        ts: requireInteger(record.ts, 'ts'),
+      }
+    }
+    case 'push_ack': {
+      const id = requireString(record.id, 'id')
+      const delivered = requireInteger(record.delivered, 'delivered')
+      return { type, id, delivered }
     }
     case 'ping':
     case 'pong':

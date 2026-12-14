@@ -849,3 +849,115 @@ describe('relay static shell hosting', () => {
     }
   })
 })
+
+describe('relay push listeners', () => {
+  function connectPushListener(started: RelayServer, token: string): Promise<TestClient> {
+    const pushUrl = started.url.replace(/\/v1\/ws$/, '/v1/push')
+    const socket = new WebSocket(`${pushUrl}?token=${encodeURIComponent(token)}`)
+    sockets.add(socket)
+    return new Promise((resolve, reject) => {
+      socket.once('open', () => resolve(new TestClient(socket)))
+      socket.once('error', reject)
+    })
+  }
+
+  it('fans a host push out to the listener and acknowledges the delivered count', async () => {
+    const started = await startTestServer()
+    const host = await registerHost(started)
+    const claimed = await pairAndClaim(started, host, 'android')
+    const hostClient = await connectHost(started, host)
+    const listener = await connectPushListener(started, claimed.deviceToken)
+
+    hostClient.client.send({
+      type: 'push',
+      id: 'push-1',
+      kind: 'user-questions',
+      title: 'DSH 需要人工介入',
+      body: '详情',
+      sessionId: 'session-1',
+      ts: 1_000,
+    })
+
+    expect(await listener.waitFor((message) => message.type === 'push')).toMatchObject({
+      type: 'push',
+      id: 'push-1',
+      kind: 'user-questions',
+      title: 'DSH 需要人工介入',
+      body: '详情',
+      sessionId: 'session-1',
+    })
+    expect(await hostClient.client.waitFor((message) => message.type === 'push_ack')).toMatchObject({
+      type: 'push_ack',
+      id: 'push-1',
+      delivered: 1,
+    })
+  })
+
+  it('acknowledges zero deliveries when no listener is connected', async () => {
+    const started = await startTestServer()
+    const host = await registerHost(started)
+    const hostClient = await connectHost(started, host)
+
+    hostClient.client.send({
+      type: 'push',
+      id: 'push-none',
+      kind: 'turn-end',
+      title: 'DSH 轮次完成',
+      body: '-',
+      ts: 2_000,
+    })
+
+    expect(await hostClient.client.waitFor((message) => message.type === 'push_ack')).toMatchObject({
+      type: 'push_ack',
+      id: 'push-none',
+      delivered: 0,
+    })
+  })
+
+  it('lets the push listener coexist with the single phone shell connection', async () => {
+    const started = await startTestServer()
+    const host = await registerHost(started)
+    const device = await connectDevice(started, host, 'phone')
+    const claimed = await pairAndClaim(started, host, 'android')
+    const listener = await connectPushListener(started, claimed.deviceToken)
+    const hostClient = await connectHost(started, host)
+
+    hostClient.client.send({ type: 'data', payload: { hello: 'from-host' } })
+    expect(await device.client.waitFor((message) => message.type === 'data')).toMatchObject({
+      payload: { hello: 'from-host' },
+    })
+
+    hostClient.client.send({
+      type: 'push',
+      id: 'push-coexist',
+      kind: 'approval',
+      title: 'DSH 需要审批',
+      body: 'bash: rm -rf',
+      ts: 3_000,
+    })
+    expect(await listener.waitFor((message) => message.type === 'push')).toMatchObject({
+      type: 'push',
+      id: 'push-coexist',
+    })
+    expect(await hostClient.client.waitFor((message) => message.type === 'push_ack')).toMatchObject({
+      id: 'push-coexist',
+      delivered: 1,
+    })
+  })
+
+  it('rejects a push listener using an unknown device token', async () => {
+    const started = await startTestServer()
+    const pushUrl = started.url.replace(/\/v1\/ws$/, '/v1/push')
+    const socket = new WebSocket(`${pushUrl}?token=not-a-device-token`)
+    sockets.add(socket)
+    const status = await new Promise<number>((resolve, reject) => {
+      socket.once('open', () => reject(new Error('expected the relay to reject the upgrade')))
+      socket.once('unexpected-response', (_request, response) => {
+        response.resume()
+        resolve(response.statusCode ?? 0)
+      })
+      socket.once('error', reject)
+    })
+    expect(status).toBe(401)
+  })
+})

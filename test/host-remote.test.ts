@@ -822,3 +822,33 @@ describe('registration token passthrough', () => {
     expect(sawHeader).toBe(true)
   })
 })
+
+describe('HostRemote sendPush', () => {
+  it('sends a push control message and resolves the relay delivered count', async () => {
+    const { remote, pairs } = await startOnline(idleBridge())
+    const pair = pairs[0]!
+    const pending = remote.sendPush({
+      kind: 'user-questions',
+      title: 'DSH 需要人工介入',
+      body: '请确认',
+      sessionId: 'session-1',
+    })
+    const push = await pair.relay.waitFor((message) => messageType(message) === 'push')
+    expect(push).toMatchObject({
+      type: 'push',
+      kind: 'user-questions',
+      title: 'DSH 需要人工介入',
+      body: '请确认',
+      sessionId: 'session-1',
+    })
+    const id = (push as { id: string }).id
+    pair.relay.deliver({ type: 'push_ack', id, delivered: 2 })
+    await expect(pending).resolves.toBe(2)
+  })
+
+  it('resolves undefined rather than sending while offline', async () => {
+    const { remote } = await startOnline(idleBridge())
+    await remote.stop()
+    await expect(remote.sendPush({ kind: 'turn-end', title: 't', body: 'b' })).resolves.toBeUndefined()
+  })
+})

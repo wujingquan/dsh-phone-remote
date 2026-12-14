@@ -96,14 +96,14 @@ export type RelayLogEvent =
   | { readonly type: 'device_revoked'; readonly hostId: string; readonly deviceId: string }
   | {
       readonly type: 'socket_error'
-      readonly role: 'host' | 'device'
+      readonly role: 'host' | 'device' | 'push'
       readonly hostId: string
       /** Transport error text (never contains tokens or payloads). */
       readonly message: string
     }
   | {
       readonly type: 'connection_closed'
-      readonly role: 'host' | 'device'
+      readonly role: 'host' | 'device' | 'push'
       readonly hostId: string
       readonly connectionId: string
       /** WebSocket close code: 1006 abnormal, 1008 policy, 1000/1001 clean. */
@@ -179,11 +179,12 @@ export interface RelayServer {
   close(): Promise<void>
 }
 
-type ConnectionRole = 'host' | 'device'
+type ConnectionRole = 'host' | 'device' | 'push'
 
 type ConnectionAuth =
   | { readonly role: 'host'; readonly hostId: HostId }
   | { readonly role: 'device'; readonly hostId: HostId; readonly deviceId: DeviceId }
+  | { readonly role: 'push'; readonly hostId: HostId; readonly deviceId: DeviceId }
 
 interface ActiveConnection {
   readonly ws: WebSocket
@@ -327,6 +328,8 @@ export async function startRelayServer(options: RelayServerOptions = {}): Promis
   const allConnections = new Set<ActiveConnection>()
   const hostConnections = new Map<string, ActiveConnection>()
   const deviceConnections = new Map<string, ActiveConnection>()
+  /** Notification-only listeners (`/v1/push`); several may exist per host. */
+  const pushConnections = new Map<string, Set<ActiveConnection>>()
 
   const httpServer = createServer((request, response) => {
     void handleHttpRequest(request, response)
@@ -377,6 +380,7 @@ export async function startRelayServer(options: RelayServerOptions = {}): Promis
     allConnections.clear()
     hostConnections.clear()
     deviceConnections.clear()
+    pushConnections.clear()
     closePromise = (async (): Promise<void> => {
       await new Promise<void>((resolve) => {
         webSocketServer.close(() => resolve())
@@ -612,7 +616,7 @@ export async function startRelayServer(options: RelayServerOptions = {}): Promis
         const wasActive = liveConnection(deviceConnections, hostId)?.deviceId === deviceId
         for (const connection of [...allConnections]) {
           if (
-            connection.role !== 'device' ||
+            (connection.role !== 'device' && connection.role !== 'push') ||
             connection.hostId !== hostId ||
             connection.deviceId !== deviceId
           ) {
@@ -688,6 +692,17 @@ export async function startRelayServer(options: RelayServerOptions = {}): Promis
     } catch {
       throw new HttpError(400, 'WRONG_PARAM', 'invalid request URL')
     }
+    if (url.pathname === '/v1/push') {
+      // A push listener authenticates with the same device token as the phone
+      // shell, but does not occupy the single device slot: the PWA may stay
+      // connected while an Android notification service listens alongside it.
+      const pushToken = url.searchParams.get('token')
+      if (pushToken === null || pushToken.length === 0) throw authenticationFailed()
+      const device = await store.authenticateDeviceToken(asDeviceToken(pushToken))
+      if (device === undefined) throw authenticationFailed()
+      await store.touchDevice(device.deviceId)
+      return { role: 'push', hostId: device.hostId, deviceId: device.deviceId }
+    }
     if (url.pathname !== '/v1/ws') throw new HttpError(404, 'NOT_FOUND', 'not found')
     const role = url.searchParams.get('role')
     if (role !== 'host' && role !== 'device') {
@@ -720,6 +735,16 @@ export async function startRelayServer(options: RelayServerOptions = {}): Promis
       lastSeenAt: now(),
     }
     allConnections.add(connection)
+    if (auth.role === 'push') {
+      // Push listeners have no hello handshake; they are greeted on auth.
+      connection.greeted = true
+      let listeners = pushConnections.get(auth.hostId)
+      if (listeners === undefined) {
+        listeners = new Set<ActiveConnection>()
+        pushConnections.set(auth.hostId, listeners)
+      }
+      listeners.add(connection)
+    }
     let queue: Promise<void> = Promise.resolve()
 
     ws.on('message', (data, isBinary) => {
@@ -784,6 +809,12 @@ export async function startRelayServer(options: RelayServerOptions = {}): Promis
       return
     }
 
+    if (connection.role === 'push') {
+      // A push listener only receives; answer keepalive pings and ignore the rest.
+      if (message.type === 'ping') sendControl(connection.ws, { type: 'pong', ts: message.ts })
+      return
+    }
+
     if (!connection.greeted) {
       await handleHello(connection, message)
       return
@@ -792,6 +823,9 @@ export async function startRelayServer(options: RelayServerOptions = {}): Promis
     switch (message.type) {
       case 'data':
         routeData(connection, text)
+        return
+      case 'push':
+        deliverPush(connection, message)
         return
       case 'ping':
         sendControl(connection.ws, { type: 'pong', ts: message.ts })
@@ -915,6 +949,26 @@ export async function startRelayServer(options: RelayServerOptions = {}): Promis
     }
   }
 
+  /** Host → every notification listener of that host, then a delivered count ack. */
+  function deliverPush(
+    connection: ActiveConnection,
+    message: Extract<RelayControlMessage, { type: 'push' }>,
+  ): void {
+    if (connection.role !== 'host') {
+      failConnection(connection.ws, 'WRONG_PARAM', 'only the host may push')
+      return
+    }
+    let delivered = 0
+    const listeners = pushConnections.get(connection.hostId)
+    if (listeners !== undefined) {
+      const text = JSON.stringify(message)
+      for (const listener of listeners) {
+        if (sendText(listener.ws, text)) delivered += 1
+      }
+    }
+    sendControl(connection.ws, { type: 'push_ack', id: message.id, delivered })
+  }
+
   function routeData(connection: ActiveConnection, text: string): void {
     const peer =
       connection.role === 'host'
@@ -936,6 +990,14 @@ export async function startRelayServer(options: RelayServerOptions = {}): Promis
 
   function cleanupConnection(connection: ActiveConnection): void {
     if (!allConnections.delete(connection)) return
+    if (connection.role === 'push') {
+      const listeners = pushConnections.get(connection.hostId)
+      if (listeners !== undefined) {
+        listeners.delete(connection)
+        if (listeners.size === 0) pushConnections.delete(connection.hostId)
+      }
+      return
+    }
     if (connection.role === 'host') {
       if (hostConnections.get(connection.hostId) === connection) {
         hostConnections.delete(connection.hostId)

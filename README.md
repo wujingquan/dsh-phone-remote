@@ -70,6 +70,39 @@ relay 地址与注册令牌 →「保存并连接」；随时可点「使用局�
         registrationToken: <RELAY_REGISTRATION_TOKEN>
 ```
 
+## 手机推送（Android，无需 GMS）
+
+Host 可以把一条通知推给已配对设备的推送监听器（配套 Android App：
+<https://github.com/wujingquan/dsh-phone-push>）。
+
+**发（本机 console 路由，同源 / 回环鉴权）**
+
+```http
+POST /api/web-remote/push
+Content-Type: application/json
+
+{ "kind": "user-questions", "title": "DSH 需要人工介入",
+  "body": "publish 前确认？", "sessionId": "session-…" }
+```
+
+响应 `{ "ok": true, "delivered": 1 }`：`delivered` 是当前在线的推送监听数
+（0 表示没有手机连着）。`kind` / `title` / `body` 必填，分别 ≤ 80 / 200 / 1000 字符。
+
+**收（relay WebSocket）**
+
+连接 `GET /v1/push?token=<deviceToken>`（与手机壳同一个 device token）。不需要 hello；
+连接建立后只收消息，可发 `{type:"ping",ts}` 保活。
+
+```json
+{ "type": "push", "id": "…", "kind": "user-questions",
+  "title": "DSH 需要人工介入", "body": "…", "sessionId": "…", "ts": 1760000000000 }
+```
+
+- **不占「单手机」的 device 连接名额**：PWA 手机壳与推送监听可以同时在、互不踢线。
+- 多台监听器都会收到；Host 发一条 push 后 relay 回 `{type:"push_ack",id,delivered}`。
+- 撤销设备会同时断开 phone shell 与推送监听；设备离线时 push 直接丢弃（无离线队列）。
+- 推送走同一个 Host 的 `/v1/ws` 连接（新的 `push` 控制消息），不需要额外 HTTP 入口。
+
 ## 安全模型
 
 - 配对是一次性 256-bit token（默认 5 分钟过期），claim 端点免鉴权但按 IP 限速；

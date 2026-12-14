@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto'
 import {
   ACK_WATCHDOG_MS,
   FrameAssembler,
@@ -22,6 +23,18 @@ import type { HostBridge, HostRpcResult } from './bridge.ts'
 import { PairingClient } from './pairing.ts'
 import type { DeviceRecord, PairingOffer } from './pairing.ts'
 import { createNodeSocketFactory } from './socket-node.ts'
+
+/** How long a push waits for the relay's delivered-count acknowledgement. */
+const PUSH_ACK_TIMEOUT_MS = 2_000
+
+/** A phone notification the Host asks the relay to fan out. */
+export interface HostPushNotification {
+  /** Event family: turn-end | approval | user-questions. */
+  kind: string
+  title: string
+  body: string
+  sessionId?: string
+}
 
 /** Unary results above this serialized size travel as rpc-frame fragments. */
 const RPC_RESULT_FRAGMENT_THRESHOLD = 512 * 1024
@@ -127,6 +140,7 @@ export class HostRemote {
   readonly #streams = new Map<string, StreamState>()
   readonly #inboundAssemblies = new Map<string, FrameAssembler>()
   readonly #stateListeners = new Set<(state: HostRemoteState) => void>()
+  readonly #pendingPushes = new Map<string, { resolve: (delivered: number) => void }>()
   #state: HostRemoteState = 'idle'
   #running = false
   #stopped = false
@@ -274,6 +288,38 @@ export class HostRemote {
     await this.#pairing.revokeDevice(deviceId)
   }
 
+  /**
+   * Ask the relay to deliver a phone notification to this Host's push
+   * listeners. Resolves with the number of listeners the relay accepted it
+   * for, or `undefined` when the Host is not online.
+   */
+  async sendPush(notification: HostPushNotification): Promise<number | undefined> {
+    if (this.#state !== 'online' || !this.#socketOpen) return undefined
+    const id = randomUUID()
+    const delivered = new Promise<number>((resolve) => {
+      const timer = setTimeout(() => {
+        this.#pendingPushes.delete(id)
+        resolve(0)
+      }, PUSH_ACK_TIMEOUT_MS)
+      this.#pendingPushes.set(id, {
+        resolve: (count) => {
+          clearTimeout(timer)
+          resolve(count)
+        },
+      })
+    })
+    this.#sendControl({
+      type: 'push',
+      id,
+      kind: notification.kind,
+      title: notification.title,
+      body: notification.body,
+      ...(notification.sessionId === undefined ? {} : { sessionId: notification.sessionId }),
+      ts: this.#now(),
+    })
+    return await delivered
+  }
+
   async #connectOnce(): Promise<void> {
     if (!this.#running || this.#stopped) throw new Error('HostRemote is not running')
     this.#setState('connecting')
@@ -363,6 +409,14 @@ export class HostRemote {
       case 'data':
         this.#handleAppPayload(message.payload)
         break
+      case 'push_ack': {
+        const pending = this.#pendingPushes.get(message.id)
+        if (pending !== undefined) {
+          this.#pendingPushes.delete(message.id)
+          pending.resolve(message.delivered)
+        }
+        break
+      }
       case 'error':
         this.#lastError = {
           code: message.code,

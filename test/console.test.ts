@@ -60,6 +60,7 @@ function fakeService(overrides: Partial<RelayConsoleOptions['service']> = {}): R
     createPairing: async () => ({ pairToken: 'pair-1', pairingCode: '12345678', expiresAt: 1 }),
     listDevices: async () => [],
     revokeDevice: async () => undefined,
+    sendPush: async () => ({ delivered: 0 }),
     ...overrides,
   }
 }
@@ -311,5 +312,58 @@ describe('console trust fence', () => {
     expect(isTrustedConsoleRequest(fakeRequest('192.168.1.9', { origin: 'https://evil.example' }))).toBe(
       false,
     )
+  })
+})
+
+describe('console push route', () => {
+  it('forwards a phone notification and reports the delivered count', async () => {
+    const captured = captureServer()
+    const sendPush = vi.fn().mockResolvedValue({ delivered: 2 })
+    registerRelayConsole(captured.server, { service: fakeService({ sendPush }) })
+    const started = await serveHandler(captured.route().handler)
+    stop = started.close
+
+    const response = await fetch(`${started.url}/api/web-remote/push`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        kind: 'user-questions',
+        title: 'DSH 需要人工介入',
+        body: '详情',
+        sessionId: 'session-1',
+      }),
+    })
+    expect(response.status).toBe(200)
+    expect(await response.json()).toEqual({ ok: true, delivered: 2 })
+    expect(sendPush).toHaveBeenCalledWith({
+      kind: 'user-questions',
+      title: 'DSH 需要人工介入',
+      body: '详情',
+      sessionId: 'session-1',
+    })
+  })
+
+  it('rejects a malformed notification and maps an offline host to 409', async () => {
+    const captured = captureServer()
+    const sendPush = vi.fn().mockRejectedValue(new Error('web-remote-host: relay is not online'))
+    registerRelayConsole(captured.server, { service: fakeService({ sendPush }) })
+    const started = await serveHandler(captured.route().handler)
+    stop = started.close
+
+    const malformed = await fetch(`${started.url}/api/web-remote/push`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ kind: 'user-questions' }),
+    })
+    expect(malformed.status).toBe(400)
+    expect(await malformed.json()).toMatchObject({ error: { code: 'WRONG_PARAM' } })
+
+    const offline = await fetch(`${started.url}/api/web-remote/push`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ kind: 'user-questions', title: 't', body: 'b' }),
+    })
+    expect(offline.status).toBe(409)
+    expect(await offline.json()).toMatchObject({ error: { code: 'NOT_READY' } })
   })
 })

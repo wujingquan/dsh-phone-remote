@@ -50,6 +50,14 @@ export interface RelaySetupResult {
   pairingUrlBase: string
 }
 
+/** A phone notification accepted by the console push route. */
+export interface RelayPushInput {
+  kind: string
+  title: string
+  body: string
+  sessionId?: string
+}
+
 /** What the console needs from the host service (structural, test-stubbed). */
 export interface RelayConsoleService {
   /** Current setup snapshot for the status card. */
@@ -62,6 +70,8 @@ export interface RelayConsoleService {
   listDevices(): Promise<DeviceRecord[]>
   /** Revoke one paired device. */
   revokeDevice(deviceId: string): Promise<void>
+  /** Push a phone notification to this Host's push listeners. */
+  sendPush(input: RelayPushInput): Promise<{ delivered: number }>
 }
 
 export interface RelayConsoleOptions {
@@ -187,6 +197,23 @@ async function handleConsoleRequest(
       return
     }
 
+    if (method === 'POST' && path === '/api/web-remote/push') {
+      const body = await readJsonBody(req)
+      const input = parsePushInput(body)
+      let result: { delivered: number }
+      try {
+        result = await options.service.sendPush(input)
+      } catch (error) {
+        throw new ConsoleError(
+          409,
+          'NOT_READY',
+          error instanceof Error ? error.message : 'push is not available',
+        )
+      }
+      writeJson(res, 200, { ok: true, delivered: result.delivered })
+      return
+    }
+
     const revoke = /^\/api\/web-remote\/devices\/([^/]+)\/revoke$/.exec(path)
     if (method === 'POST' && revoke !== null) {
       req.resume()
@@ -247,6 +274,34 @@ function parseSetupInput(body: unknown): RelaySetupInput {
     ...(registrationToken === undefined ? {} : { registrationToken }),
     ...(pairingUrlBase === undefined ? {} : { pairingUrlBase }),
   }
+}
+
+/** Validate the phone notification body the push route accepts. */
+function parsePushInput(body: unknown): RelayPushInput {
+  if (typeof body !== 'object' || body === null || Array.isArray(body)) {
+    throw new ConsoleError(400, 'WRONG_PARAM', 'push body must be an object')
+  }
+  const record = body as Record<string, unknown>
+  const kind = pushString(record['kind'], 'kind', 80)
+  const title = pushString(record['title'], 'title', 200)
+  const text = pushString(record['body'], 'body', 1000)
+  const sessionId =
+    record['sessionId'] === undefined
+      ? undefined
+      : pushString(record['sessionId'], 'sessionId', 200)
+  return { kind, title, body: text, ...(sessionId === undefined ? {} : { sessionId }) }
+}
+
+function pushString(value: unknown, name: string, max: number): string {
+  if (typeof value !== 'string') {
+    throw new ConsoleError(400, 'WRONG_PARAM', `${name} must be a string`)
+  }
+  const trimmed = value.trim()
+  if (trimmed === '') throw new ConsoleError(400, 'WRONG_PARAM', `${name} must not be empty`)
+  if (trimmed.length > max) {
+    throw new ConsoleError(400, 'WRONG_PARAM', `${name} must be at most ${max} characters`)
+  }
+  return trimmed
 }
 
 /** A console-visible failure with its HTTP status. */

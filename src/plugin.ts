@@ -1,7 +1,7 @@
 import type { RelaySocketFactory } from '@dsh-web-remote/protocol'
 import { hostname } from 'node:os'
 import { registerRelayConsole } from './console.ts'
-import type { RelayConsoleInfo, RelayConsoleServer, RelaySetupInput, RelaySetupResult } from './console.ts'
+import type { RelayConsoleInfo, RelayConsoleServer, RelayPushInput, RelaySetupInput, RelaySetupResult } from './console.ts'
 import { withBodyBudget } from './body-budget.ts'
 import { withChangesEndpoints } from './changes-endpoints.ts'
 import { withHealthEndpoints } from './health-endpoints.ts'
@@ -412,6 +412,14 @@ export class WebRemoteHostService {
   /** Revoke one device and disconnect it. */
   async revokeDevice(deviceId: string): Promise<void> {
     await this.#requireRemote().revokeDevice(deviceId)
+  }
+
+  /** Fan a phone notification out to this Host's push listeners via the relay. */
+  async sendPush(input: RelayPushInput): Promise<{ delivered: number }> {
+    const remote = this.#requireRemote()
+    const delivered = await remote.sendPush(input)
+    if (delivered === undefined) throw new Error('web-remote-host: relay is not online')
+    return { delivered }
   }
 
   #requireRemote(): HostRemote {
