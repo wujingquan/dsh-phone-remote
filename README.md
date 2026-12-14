@@ -105,9 +105,14 @@ Content-Type: application/json
 
 
 **会话深链**：客户端插件（`src/client/index.tsx`）监听页面 hash
-`#dsh-session=<sessionId>&n=<nonce>`（及插件 apply 时读一次），调用
-`ctx.uiWorkspace.openSession(sessionId)` 并 `history.replaceState` 清掉 hash。
-Android 的 `ShellActivity` 在通知点击 / 新建加载时设置这个 hash。
+`#dsh-session=<sessionId>&n=<nonce>`（及插件 apply 时读一次）。等
+`sessions.list.phase === 'ready'` 后调 `ctx.uiWorkspace.openSession(sessionId)`，
+并 `history.replaceState` 清掉 hash（要在 openSession 前清：openSession 改 list 会触发
+自己的 subscribe 回调 → 无限递归）。
+
+- 冷启动时官方 boot 的 `restoreSelection` 可能晚一步把选择写回上次会话：
+  700ms 后核对 `localStorage['dsh.sessions.current']`，不一致就再调（最多 2 次）。
+- Android 的 `ShellActivity` 在通知点击 / 新建加载时设置这个 hash（见 dsh-phone-push）。
 
 ## 官方 DSH Web 的一键登录：`GET /v1/device/web-login`
 

@@ -58,9 +58,16 @@ interface UiWorkspaceLike {
   openSession(sessionId: string): void
 }
 
+/** Minimal shape of the sessions list the deep link waits for. */
+interface SessionsListLike {
+  getSnapshot(): { phase?: string }
+  subscribe(callback: () => void): () => void
+}
+
 /** Scope handed to the uiWorkspace injection callback. */
 interface UiWorkspaceScope {
   uiWorkspace?: UiWorkspaceLike
+  sessions?: { list: SessionsListLike }
   effect?: (callback: () => () => void) => void
 }
 
@@ -82,27 +89,67 @@ interface ConsoleContext {
  * makes. The hash is cleared afterwards so a reload does not jump again.
  */
 function installSessionDeepLink(ctx: ConsoleContext): void {
-  ctx.inject?.(['uiWorkspace'], (scope) => {
-    const openFromHash = (): void => {
+  ctx.inject?.(['uiWorkspace', 'sessions'], (scope) => {
+    let pending: string | null = null
+    let busy = false
+
+    const tryOpen = (): void => {
       const raw = window.location.hash.replace(/^#/, '')
-      if (raw === '') return
-      const sessionId = new URLSearchParams(raw).get('dsh-session')
-      if (sessionId === null || sessionId.trim() === '') return
-      try {
-        scope.uiWorkspace?.openSession(sessionId)
-      } catch {
-        // Keep the hash so a later attempt can retry.
-        return
+      if (raw !== '') {
+        const fromHash = new URLSearchParams(raw).get('dsh-session')
+        if (fromHash !== null && fromHash.trim() !== '') pending = fromHash
       }
-      window.history.replaceState(
-        window.history.state,
-        '',
-        window.location.pathname + window.location.search,
-      )
+      if (pending === null) return
+      // Boot restores the saved session once the lists are ready; calling
+      // openSession before that throws (and loses the race). Wait for ready.
+      if (scope.sessions?.list.getSnapshot().phase !== 'ready') return
+      if (busy) return
+      busy = true
+      const sessionId = pending
+      try {
+        // Clear first: openSession mutates the sessions list, which calls
+        // this subscriber again — without clearing we recurse forever.
+        window.history.replaceState(
+          window.history.state,
+          '',
+          window.location.pathname + window.location.search,
+        )
+        scope.uiWorkspace?.openSession(sessionId)
+        pending = null
+        // The boot restore can land a moment later and put the saved session
+        // back. Check the persisted selection and re-open if it was reverted.
+        const verify = (remaining: number): void => {
+          window.setTimeout(() => {
+            let current = ''
+            try {
+              current = JSON.parse(window.localStorage.getItem('dsh.sessions.current') ?? '{}').sessionId ?? ''
+            } catch {
+              current = ''
+            }
+            if (current === sessionId || remaining <= 0) return
+            try {
+              scope.uiWorkspace?.openSession(sessionId)
+            } catch {
+              return
+            }
+            verify(remaining - 1)
+          }, 700)
+        }
+        verify(2)
+      } catch {
+        pending = sessionId
+      } finally {
+        busy = false
+      }
     }
-    window.addEventListener('hashchange', openFromHash)
-    scope.effect?.(() => () => window.removeEventListener('hashchange', openFromHash))
-    openFromHash()
+
+    window.addEventListener('hashchange', tryOpen)
+    const unsubscribe = scope.sessions?.list.subscribe(tryOpen)
+    scope.effect?.(() => () => {
+      window.removeEventListener('hashchange', tryOpen)
+      unsubscribe?.()
+    })
+    tryOpen()
   })
 }
 
