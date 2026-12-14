@@ -103,6 +103,23 @@ Content-Type: application/json
 - 撤销设备会同时断开 phone shell 与推送监听；设备离线时 push 直接丢弃（无离线队列）。
 - 推送走同一个 Host 的 `/v1/ws` 连接（新的 `push` 控制消息），不需要额外 HTTP 入口。
 
+## 官方 DSH Web 的一键登录：`GET /v1/device/web-login`
+
+App 内打开的是 **官方 DSH Web**（`:8090` 的 `dsh-web-frontend`），不是手机壳。它需要
+`?token=<launchToken>` 换 cookie，而 launchToken 每个进程随机 —— 所以 host 现场生成：
+
+```http
+GET /v1/device/web-login
+Authorization: Bearer <deviceToken>
+→ 200 { "webUrl": "http://10.66.66.2:8090", "loginUrl": "http://10.66.66.2:8090/?token=..." }
+```
+
+- 仅 **内置 local relay** 模式提供（relay 的 `webLogin` 回调 → `resolveWebLogin()`；
+  它 `emit('webserver/entry-url')`，由 auth 插件补上已认证的 URL）。
+- 外部 relay 模式没有这个端点（404），App 会自动回退到手机壳。
+- 无效/缺失 deviceToken → 401。
+- 测试：`device web-login lookup`（relay.test.ts）。
+
 ## 安全模型
 
 - 配对是一次性 256-bit token（默认 5 分钟过期），claim 端点免鉴权但按 IP 限速；

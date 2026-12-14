@@ -1001,3 +1001,42 @@ describe('device self lookup', () => {
     expect(after.status).toBe(401)
   })
 })
+
+describe('device web-login lookup', () => {
+  it('returns the official web url and login url for a valid device token', async () => {
+    const started = await startTestServer({
+      webLogin: () => ({
+        webUrl: 'http://dsh.example:8090',
+        loginUrl: 'http://dsh.example:8090/?token=abc',
+      }),
+    })
+    const host = await registerHost(started)
+    const claimed = await pairAndClaim(started, host, 'android')
+
+    const response = await getJson<{ webUrl: string; loginUrl: string }>(
+      started,
+      '/v1/device/web-login',
+      claimed.deviceToken,
+    )
+    expect(response.status).toBe(200)
+    expect(response.body).toEqual({
+      webUrl: 'http://dsh.example:8090',
+      loginUrl: 'http://dsh.example:8090/?token=abc',
+    })
+  })
+
+  it('requires a device token and is 404 without a host provider', async () => {
+    const started = await startTestServer()
+    const host = await registerHost(started)
+    const claimed = await pairAndClaim(started, host, 'android')
+
+    const missing = await fetch(`${started.httpUrl}/v1/device/web-login`)
+    expect(missing.status).toBe(401)
+
+    const bogus = await getJson(started, '/v1/device/web-login', 'not-a-token')
+    expect(bogus.status).toBe(401)
+
+    const noProvider = await getJson(started, '/v1/device/web-login', claimed.deviceToken)
+    expect(noProvider.status).toBe(404)
+  })
+})

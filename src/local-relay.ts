@@ -34,6 +34,9 @@ export interface LocalRelayOptions {
   shellDir?: string
   /** Persistence file; omit for an in-memory store (tests). */
   storeFile?: string
+  /** Optional provider for `GET /v1/device/web-login` (official web login URL). */
+  webLogin?:
+    | (() => Promise<{ webUrl: string; loginUrl: string } | undefined> | { webUrl: string; loginUrl: string } | undefined)
 }
 
 /**
@@ -107,6 +110,7 @@ export class LocalRelay {
       host: this.#options.host ?? '0.0.0.0',
       staticDir: shellDir,
       ...(store === undefined ? {} : { store }),
+      ...(this.#options.webLogin === undefined ? {} : { webLogin: this.#options.webLogin }),
     }
     try {
       return await startRelayServer({ ...baseOptions, port })

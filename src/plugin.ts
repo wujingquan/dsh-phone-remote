@@ -103,6 +103,8 @@ export interface WebRemotePluginContext {
   workspaceChanges?: WorkspaceChangesLike
   /** Cordis service lookup for optional dependencies. */
   get?<T = unknown>(name: string): T | undefined
+  /** Cordis event emission (thisArg-first signature); structural doubles may omit it. */
+  emit?(thisArg: unknown, event: string, ...args: unknown[]): void
   effect(callback: () => void | Promise<void> | (() => void | Promise<void>)): void
   provide?(name: string, value: unknown): void
   logger?: {
@@ -500,6 +502,7 @@ export async function apply(ctx: WebRemotePluginContext, config?: WebRemotePlugi
       ...(localRelayOptions.host === undefined ? {} : { host: localRelayOptions.host }),
       ...(localRelayOptions.shellDir === undefined ? {} : { shellDir: localRelayOptions.shellDir }),
       storeFile: localRelayOptions.storeFile ?? defaultLocalStoreFile(),
+      webLogin: () => resolveWebLogin(ctx),
     })
     const info = await next.start()
     localRelay = next
@@ -613,6 +616,45 @@ function mergeRuntimeConfig(
     ...(stored.pairingUrlBase === undefined ? {} : { pairingUrlBase: stored.pairingUrlBase }),
     ...(stored.registrationToken === undefined ? {} : { registrationToken: stored.registrationToken }),
   }
+}
+
+/** What the phone needs to open the official DSH web (desktop GUI). */
+export interface WebLoginInfo {
+  webUrl: string
+  loginUrl: string
+}
+
+/**
+ * Build an already-authenticated URL for the official DSH web GUI.
+ *
+ * The authentication token plugin listens to `webserver/entry-url` and pushes
+ * its `authenticatedUrl(baseUrl)` (`?token=<launchToken>`) into the entries
+ * array; the launch token is per-process, so this is evaluated on demand.
+ */
+export function resolveWebLogin(ctx: WebRemotePluginContext): WebLoginInfo | undefined {
+  const webServer = resolveWebServer(ctx) as
+    | (RelayConsoleServer & { getOrigin?: () => string })
+    | undefined
+  if (webServer === undefined) return undefined
+  let webUrl = ''
+  try {
+    const webApp = ctx.get?.<{ getAdvertisedUrl?: () => string }>('webApp')
+    webUrl = webApp?.getAdvertisedUrl?.() ?? webServer.getOrigin?.() ?? ''
+  } catch {
+    webUrl = ''
+  }
+  if (webUrl === '') return undefined
+  const entries: Array<{ url?: unknown }> = []
+  try {
+    ctx.emit?.(webServer, 'webserver/entry-url', webUrl, entries)
+  } catch {
+    return undefined
+  }
+  const loginUrl = entries
+    .map((entry) => entry?.url)
+    .find((url): url is string => typeof url === 'string' && url.includes('token='))
+  if (loginUrl === undefined) return undefined
+  return { webUrl, loginUrl }
 }
 
 /** The already-provided host service, when a previous instance still owns it. */

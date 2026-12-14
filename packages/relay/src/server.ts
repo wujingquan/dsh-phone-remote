@@ -162,6 +162,12 @@ export interface RelayServerOptions {
    * WebSocket endpoint are never shadowed. Omit for an API-only relay.
    */
   readonly staticDir?: string
+  /**
+   * Provides the official DSH web origin plus an already-authenticated login
+   * URL for a device that presented its device token. Backs
+   * `GET /v1/device/web-login`; absent → that route is 404.
+   */
+  readonly webLogin?: () => Promise<{ webUrl: string; loginUrl: string } | undefined> | { webUrl: string; loginUrl: string } | undefined
 }
 
 /** A running relay server. */
@@ -550,6 +556,20 @@ export async function startRelayServer(options: RelayServerOptions = {}): Promis
       if (device === undefined) throw authenticationFailed()
       await store.touchDevice(device.deviceId)
       writeJson(response, 200, { hostId: device.hostId, deviceId: device.deviceId })
+      return
+    }
+
+    if (request.method === 'GET' && path === '/v1/device/web-login') {
+      // Device-token gated: hands the phone the official DSH web origin and a
+      // tokenized login URL (the auth token is per-process, so it is computed
+      // on demand by the Host that supplied this callback).
+      const token = bearerTokenOf(request)
+      if (token === undefined) throw authenticationFailed()
+      const device = await store.authenticateDeviceToken(asDeviceToken(token))
+      if (device === undefined) throw authenticationFailed()
+      const info = options.webLogin === undefined ? undefined : await options.webLogin()
+      if (info === undefined) throw new HttpError(404, 'NOT_FOUND', 'web login is not available')
+      writeJson(response, 200, { webUrl: info.webUrl, loginUrl: info.loginUrl }, { 'cache-control': 'no-store' })
       return
     }
 
