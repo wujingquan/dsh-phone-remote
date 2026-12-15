@@ -413,6 +413,14 @@ function PairingCard(props: { autoMint: boolean }): ReactNode {
   const [pairing, setPairing] = useState<ConsolePairing | undefined>(undefined)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | undefined>(undefined)
+  const [copied, setCopied] = useState(false)
+
+  const copyLink = useCallback(async (url: string): Promise<void> => {
+    const ok = await copyToClipboard(url)
+    if (!ok) return
+    setCopied(true)
+    window.setTimeout(() => setCopied(false), 1500)
+  }, [])
 
   const mint = useCallback(async (): Promise<void> => {
     setBusy(true)
@@ -450,10 +458,22 @@ function PairingCard(props: { autoMint: boolean }): ReactNode {
               <QRCodeSVG value={pairing.url} size={168} includeMargin={false} />
             </div>
           ) : null}
+          {pairing.url !== undefined ? (
+            <div style={pairLinkRowStyle}>
+              <code style={pairLinkStyle}>{pairing.url}</code>
+              <button
+                type="button"
+                style={ghostButtonStyle}
+                onClick={() => void copyLink(pairing.url as string)}
+              >
+                {copied ? '已复制' : '复制链接'}
+              </button>
+            </div>
+          ) : null}
           <div style={mutedStyle}>
             {pairing.url === undefined
               ? '未配置配对页地址：请在手机浏览器打开手机页并输入配对码。'
-              : '用手机相机扫码，或把上面的局域网地址发给手机打开。'}
+              : '手机 App 里「添加电脑 · 配对链接」粘贴这条链接；也可用相机扫码。'}
           </div>
           <div style={codeStyle}>
             配对码 <code>{pairingCodeGrouped(pairing.pairingCode)}</code>
@@ -685,6 +705,48 @@ const qrWrapStyle = {
   borderRadius: 'var(--dsw-radius-sm, 8px)',
   border: '1px solid var(--dsw-alias-border-l3, rgba(0, 0, 0, 0.08))',
 } as const
+
+const pairLinkRowStyle = {
+  display: 'flex',
+  gap: '8px',
+  alignItems: 'flex-start',
+  flexWrap: 'wrap',
+} as const
+
+const pairLinkStyle = {
+  flex: '1 1 220px',
+  fontSize: '12px',
+  wordBreak: 'break-all',
+  background: 'var(--dsw-alias-bg-layer-1, #fff)',
+  border: '1px solid var(--dsw-alias-border-l3, rgba(0, 0, 0, 0.10))',
+  borderRadius: 'var(--dsw-radius-sm, 8px)',
+  padding: '5px 8px',
+} as const
+
+/** Copy text; the web GUI is often served over plain http, where Clipboard API needs a fallback. */
+async function copyToClipboard(text: string): Promise<boolean> {
+  try {
+    if (navigator.clipboard !== undefined) {
+      await navigator.clipboard.writeText(text)
+      return true
+    }
+  } catch {
+    // fall through to the textarea path
+  }
+  try {
+    const area = document.createElement('textarea')
+    area.value = text
+    area.style.position = 'fixed'
+    area.style.opacity = '0'
+    document.body.appendChild(area)
+    area.select()
+    const ok = document.execCommand('copy')
+    area.remove()
+    return ok
+  } catch {
+    return false
+  }
+}
 
 function stateLabelStyle(online: boolean): React.CSSProperties {
   return {
